@@ -1,4 +1,4 @@
-const pool = require('../config/database');
+const supabase = require('../config/supabaseClient');
 const bcryptjs = require('bcryptjs');
 const { generateToken } = require('../config/jwt');
 const { validateEmail, validatePassword } = require('../utils/validators');
@@ -10,20 +10,34 @@ class AuthService {
       if (!validateEmail(email)) throw new Error('Invalid email format');
       if (!validatePassword(password)) throw new Error('Password must be 8+ chars with uppercase and number');
       
-      const existing = await pool.query('SELECT id FROM users WHERE email = $1', [email]);
-      if (existing.rows.length > 0) throw new Error('Email already registered');
+      // Check existing email
+      const { data: existing } = await supabase
+        .from('users')
+        .select('id')
+        .eq('email', email);
+        
+      if (existing && existing.length > 0) throw new Error('Email already registered');
       
-      const passwordHash = await bcryptjs.hash(password, 10);
+      const password_hash = await bcryptjs.hash(password, 10);
       const uuid = uuidv4();
       
-      const result = await pool.query(
-        `INSERT INTO users (uuid, email, password_hash, role, full_name, organization_name, is_active)
-        VALUES ($1, $2, $3, $4, $5, $6, true)
-        RETURNING id, uuid, email, role, full_name`,
-        [uuid, email, passwordHash, role, fullName, organizationName]
-      );
+      const { data: result, error } = await supabase
+        .from('users')
+        .insert([{
+          uuid,
+          email,
+          password_hash,
+          role,
+          full_name: fullName,
+          organization_name: organizationName,
+          is_active: true
+        }])
+        .select('id, uuid, email, role, full_name')
+        .single();
+        
+      if (error) throw new Error(error.message);
       
-      const user = result.rows[0];
+      const user = result;
       const token = generateToken({ id: user.id, uuid: user.uuid, email: user.email, role: user.role });
       
       return { user, token };
@@ -34,10 +48,17 @@ class AuthService {
 
   async login(email, password) {
     try {
-      const result = await pool.query('SELECT * FROM users WHERE email = $1 AND is_active = true', [email]);
-      if (result.rows.length === 0) throw new Error('Invalid credentials');
+      const { data: users, error } = await supabase
+        .from('users')
+        .select('*')
+        .eq('email', email)
+        .eq('is_active', true)
+        .limit(1);
+        
+      if (error) throw new Error(error.message);
+      if (!users || users.length === 0) throw new Error('Invalid credentials');
       
-      const user = result.rows[0];
+      const user = users[0];
       const isValid = await bcryptjs.compare(password, user.password_hash);
       
       if (!isValid) throw new Error('Invalid credentials');
